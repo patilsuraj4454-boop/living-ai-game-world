@@ -1,0 +1,2 @@
+# No third-party dependencies: Python 3.10+ standard library only.
+# Optional LLM dialogue uses OPENAI_API_KEY via stdlib urllib (see README).

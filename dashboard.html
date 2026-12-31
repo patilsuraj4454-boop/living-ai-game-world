@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emberfall — Living AI Game World</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Georgia,serif;background:#1d2b1f;color:#f3ead8}
+header{padding:10px 18px;display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;background:#142016}
+h1{margin:0;font-size:22px;color:#f5c86b}header span{opacity:.85;font-size:13px}
+#llm{margin-left:auto;font-size:12px;padding:4px 10px;border:1px solid #f5c86b;border-radius:20px}
+main{display:flex;gap:12px;padding:12px;align-items:flex-start;flex-wrap:wrap}
+#wrap{position:relative}canvas{background:#7fae5c;border:3px solid #5b4226;border-radius:8px;max-width:100%;height:auto;cursor:pointer}
+#prompt{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(20,32,22,.9);
+ padding:6px 14px;border-radius:20px;font-size:14px;display:none}
+aside{flex:1;min-width:300px;max-width:430px;display:flex;flex-direction:column;gap:12px}
+.card{background:#24382a;border:1px solid #3c5a44;border-radius:10px;padding:12px}
+.card h2{margin:0 0 8px;font-size:16px;color:#f5c86b}
+#chatlog{height:150px;overflow:auto;font-size:14px;line-height:1.45}
+#chatlog .you{color:#9fd0ff}#chatlog .npc{color:#ffe1a8}#chatlog .sys{color:#a8c8a8;font-style:italic}
+.row{display:flex;gap:6px;margin-top:8px}input{flex:1;padding:8px;border-radius:6px;border:1px solid #3c5a44;background:#16241a;color:#f3ead8}
+button{background:#f5c86b;border:0;border-radius:6px;padding:8px 12px;cursor:pointer;font-weight:bold}
+button.ghost{background:#3c5a44;color:#f3ead8}.quick{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}
+.quick button{font-size:11px;padding:5px 8px}
+.bar{display:flex;align-items:center;gap:6px;font-size:12px;margin:2px 0}.bar label{width:62px;text-transform:capitalize}
+.bar .track{flex:1;height:8px;background:#16241a;border-radius:4px}.bar .fill{height:100%;border-radius:4px;background:#f5c86b}
+#log,#quests,#memories{font-size:13px;line-height:1.5;max-height:190px;overflow:auto}
+#log div{border-bottom:1px dashed #3c5a44;padding:3px 0}.q{border-left:3px solid #f5c86b;padding:4px 8px;margin:6px 0;background:#1b2c20}
+.q small{opacity:.8}.mem{opacity:.92}.mem small{opacity:.7}
+kbd{background:#16241a;border:1px solid #3c5a44;border-radius:4px;padding:1px 5px}
+</style></head><body>
+<header><h1>🏘️ Emberfall</h1><span>A living town — NPCs remember, feel, gossip, and quests emerge from what you say.</span>
+<span id="llm">checking brain…</span></header>
+<main>
+<div id="wrap"><canvas id="game" width="960" height="600"></canvas><div id="prompt"></div></div>
+<aside>
+ <div class="card"><h2 id="chatTitle">Talk to someone</h2>
+  <div id="chatlog"><div class="sys">Walk with <kbd>WASD</kbd>/<kbd>←↑↓→</kbd> or click to move.
+  Press <kbd>E</kbd> near a person (or click them) to talk. Try a secret, a bribe, or a challenge —
+  then press “Let time pass” and watch the gossip spread.</div></div>
+  <div id="emotion"></div>
+  <div class="row"><input id="msg" placeholder="Say something…" maxlength="500">
+  <button id="send">Say</button></div>
+  <div class="quick">
+   <button data-say="Hello there, how are you?">👋 Greet</button>
+   <button data-say="Can I tell you a secret? Promise not to tell anyone: the mayor hides gold under the fountain.">🤫 Tell a secret</button>
+   <button data-say="Here is gold coins for you, take this money and look the other way.">💰 Offer a bribe</button>
+   <button data-say="I challenge you to a duel, fight me at the fountain!">⚔️ Challenge</button>
+   <button data-say="Do you have any work or quest for me?">📜 Ask for work</button>
+   <button data-say="Any news or gossip in town?">🗞️ Town news</button>
+  </div></div>
+ <div class="card"><h2>📜 Quest board <small id="tick"></small></h2><div id="quests"></div>
+  <div class="row"><button id="time">⏳ Let time pass (gossip)</button>
+  <button id="reset" class="ghost">↺ Reset world</button></div></div>
+ <div class="card"><h2>🧠 Selected NPC memories</h2><div id="memories">Select an NPC to inspect what they remember.</div></div>
+ <div class="card"><h2>🗞️ Town event log</h2><div id="log"></div></div>
+</aside></main>
+<script>
+"use strict";
+const cv=document.getElementById('game'),ctx=cv.getContext('2d');
+let world=null,selected=null,keys={},player={x:480,y:380,tx:null,ty:null},near=null;
+const $=id=>document.getElementById(id);
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+async function api(path,body){const r=await fetch(path,body?{method:'POST',
+ headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+ if(!r.ok)throw new Error((await r.json()).error||r.status);return r.json();}
+function logChat(cls,text){const d=document.createElement('div');d.className=cls;
+ d.textContent=text;$('chatlog').appendChild(d);$('chatlog').scrollTop=1e6;}
+async function refresh(){try{world=await api('/api/world');renderPanels();}catch(e){
+ logChat('sys','Server not reachable — start with: python app.py');}}
+function renderPanels(){if(!world)return;
+ $('tick').textContent='· day tick '+world.tick;
+ $('llm').textContent=world.llm_configured?'🧠 LLM brain: connected':'🧠 Brain: local Naive Bayes + templates';
+ $('quests').innerHTML=world.quests.map(q=>`<div class="q"><b>${esc(q.title)}</b> <small>(${esc(q.status)})</small><br>
+  ${esc(q.description)}<br><small>From ${esc(q.giver)} · Reward: ${esc(q.reward)} · Trigger: ${esc(q.trigger)}</small></div>`).join('');
+ $('log').innerHTML=world.events.map(e=>`<div>[${esc(e.tick)}] ${esc(e.text)}</div>`).join('');
+ const n=world.npcs.find(n=>n.id===selected);
+ if(n){$('chatTitle').textContent=`Talking to ${n.name} — ${n.role} (${n.mood})`;
+  $('emotion').innerHTML=Object.entries(n.emotion).map(([k,v])=>
+   `<div class="bar"><label>${k}</label><div class="track"><div class="fill" style="width:${v*100}%"></div></div>${v.toFixed(2)}</div>`).join('');
+  $('memories').innerHTML=n.memories.map(m=>`<div class="mem">• ${esc(m.text)}
+   <small>[importance ${esc(m.effective_importance)}, via ${esc(m.source)}${m.tags.length?', '+esc(m.tags.join(',')):''}]</small></div>`).join('')||'No memories yet.';}}
+function draw(){requestAnimationFrame(draw);if(!world)return;
+ // grass, paths, fountain
+ ctx.fillStyle='#7fae5c';ctx.fillRect(0,0,960,600);
+ ctx.fillStyle='#cbb27f';ctx.fillRect(0,275,960,55);ctx.fillRect(450,0,60,600);
+ ctx.fillStyle='#6db3d8';ctx.beginPath();ctx.arc(480,302,34,0,7);ctx.fill();
+ ctx.fillStyle='#e8f6ff';ctx.beginPath();ctx.arc(480,302,12,0,7);ctx.fill();
+ ctx.font='12px Georgia';ctx.fillStyle='#234';ctx.fillText('⛲ fountain',448,352);
+ for(const b of world.buildings){ctx.fillStyle=b.color;ctx.fillRect(b.x,b.y,b.w,b.h);
+  ctx.fillStyle='#5b4226';ctx.beginPath();ctx.moveTo(b.x-6,b.y);ctx.lineTo(b.x+b.w/2,b.y-34);
+  ctx.lineTo(b.x+b.w+6,b.y);ctx.fill();ctx.fillStyle='#fff';ctx.font='bold 14px Georgia';
+  ctx.fillText(b.name,b.x+10,b.y+24);ctx.fillStyle='#3a2a18';ctx.fillRect(b.x+b.w/2-13,b.y+b.h-38,26,38);}
+ for(const [x,y] of [[60,300],[880,300],[330,520],[620,140],[60,540],[900,540]]){
+  ctx.fillStyle='#5b4226';ctx.fillRect(x-4,y,8,22);ctx.fillStyle='#3f7a3a';
+  ctx.beginPath();ctx.arc(x,y-14,24,0,7);ctx.fill();}
+ // player movement
+ let dx=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0);
+ let dy=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+ if(dx||dy){player.tx=null;const m=Math.hypot(dx,dy);player.x+=dx/m*3.2;player.y+=dy/m*3.2;}
+ else if(player.tx!==null){const ddx=player.tx-player.x,ddy=player.ty-player.y,d=Math.hypot(ddx,ddy);
+  if(d<4)player.tx=null;else{player.x+=ddx/d*3.2;player.y+=ddy/d*3.2;}}
+ player.x=Math.max(16,Math.min(944,player.x));player.y=Math.max(16,Math.min(584,player.y));
+ // NPCs drift gently toward backend positions (backend owns the truth)
+ near=null;let best=85;
+ for(const n of world.npcs){n._x=(n._x??n.x)+(n.x-(n._x??n.x))*.04;n._y=(n._y??n.y)+(n.y-(n._y??n.y))*.04;
+  const d=Math.hypot(n._x-player.x,n._y-player.y);if(d<best){best=d;near=n;}
+  ctx.fillStyle=n.color;ctx.beginPath();ctx.arc(n._x,n._y,16,0,7);ctx.fill();
+  ctx.strokeStyle=n.id===selected?'#fff':'#234';ctx.lineWidth=n.id===selected?3:1;ctx.stroke();
+  ctx.fillStyle='#ffe0bd';ctx.beginPath();ctx.arc(n._x,n._y-4,8,0,7);ctx.fill();
+  ctx.fillStyle='#142016';ctx.font='bold 13px Georgia';ctx.textAlign='center';
+  ctx.fillText(`${n.name}`,n._x,n._y-24);ctx.font='11px Georgia';
+  ctx.fillText(`${n.role} · ${n.mood}`,n._x,n._y+30);ctx.textAlign='left';}
+ // player avatar
+ ctx.fillStyle='#2456a6';ctx.beginPath();ctx.arc(player.x,player.y,16,0,7);ctx.fill();
+ ctx.fillStyle='#ffe0bd';ctx.beginPath();ctx.arc(player.x,player.y-4,8,0,7);ctx.fill();
+ ctx.fillStyle='#142016';ctx.font='bold 13px Georgia';ctx.textAlign='center';
+ ctx.fillText('You',player.x,player.y-24);ctx.textAlign='left';
+ const p=$('prompt');
+ if(near&&near.id!==selected){p.style.display='block';p.textContent=`Press E to talk to ${near.name} (${near.role})`;}
+ else p.style.display='none';}
+function select(n){selected=n.id;renderPanels();
+ logChat('sys',`${n.name} the ${n.role}: “${n.catchphrase}” (mood: ${n.mood})`);$('msg').focus();}
+async function say(text){text=(text||$('msg').value).trim();if(!text)return;
+ if(!selected){logChat('sys','Walk to someone and press E first.');return;}
+ $('msg').value='';logChat('you','You: '+text);
+ try{const r=await api('/api/chat',{npc:selected,message:text});
+  logChat('npc',`${r.name}: ${r.reply}`);
+  logChat('sys',`intent=${r.intent} (${Math.round(r.confidence*100)}%) · mood=${r.mood} · brain=${r.reply_source} · stored memory importance ${r.memory_stored.importance}`);
+  if(r.new_quests.length)logChat('sys','📜 '+r.new_quests.map(q=>q.text).join(' '));
+  await refresh();}catch(e){logChat('sys','Error: '+e.message);}}
+$('send').onclick=()=>say();
+$('msg').addEventListener('keydown',e=>{if(e.key==='Enter')say();e.stopPropagation();});
+document.querySelectorAll('[data-say]').forEach(b=>b.onclick=()=>say(b.dataset.say));
+$('time').onclick=async()=>{try{world=await api('/api/tick',{steps:6});renderPanels();
+ logChat('sys','Time passes… townsfolk wander and gossip. Check the event log.');
+ }catch(e){logChat('sys','Error: '+e.message);}};
+$('reset').onclick=async()=>{try{world=await api('/api/reset',{});selected=null;renderPanels();
+ logChat('sys','World reset. Emberfall forgets everything.');
+ }catch(e){logChat('sys','Error: '+e.message);}};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
+ if(e.key.toLowerCase()==='e'&&near)select(near);
+ if(e.key.startsWith('Arrow'))e.preventDefault();});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+cv.addEventListener('click',e=>{const r=cv.getBoundingClientRect();
+ const x=(e.clientX-r.left)*960/r.width,y=(e.clientY-r.top)*600/r.height;
+ const hit=world&&world.npcs.find(n=>Math.hypot((n._x??n.x)-x,(n._y??n.y)-y)<30);
+ if(hit){player.tx=hit._x??hit.x;player.ty=(hit._y??hit.y)+34;select(hit);}
+ else{player.tx=x;player.ty=y;}});
+refresh();draw();
+setInterval(async()=>{try{world=await api('/api/tick',{steps:1});renderPanels();}catch(e){}},9000);
+</script></body></html>
